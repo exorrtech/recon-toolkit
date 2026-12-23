@@ -19,6 +19,7 @@ class PhaseResult:
     count: int = 0
     duration_seconds: float = 0.0
     error: str = ""
+    severity: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -28,6 +29,7 @@ class PhaseResult:
             "count": self.count,
             "duration_seconds": round(self.duration_seconds, 2),
             "error": self.error,
+            "severity": self.severity,
         }
 
 
@@ -48,6 +50,7 @@ class ReconResult:
             "duration_seconds": round(self.duration_seconds, 2),
             "phases": [p.to_dict() for p in self.phases],
             "summary": {
+                "zone_transfers": next((p.count for p in self.phases if p.phase == "axfr"), 0),
                 "subdomains": next((p.count for p in self.phases if p.phase == "subfinder"), 0),
                 "live_hosts": next((p.count for p in self.phases if p.phase == "httpx"), 0),
                 "open_ports": next((p.count for p in self.phases if p.phase == "nmap"), 0),
@@ -69,7 +72,7 @@ class ReconEngine:
         self.target = target
         self.output_dir = Path(output_dir) / target
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        self.phases = phases or ["subfinder", "httpx", "nmap", "nuclei"]
+        self.phases = phases or ["axfr", "subfinder", "httpx", "nmap", "nuclei"]
         self.verbose = verbose
 
     def _run(self, cmd: List[str], timeout: int = 300) -> tuple:
@@ -88,6 +91,47 @@ class ReconEngine:
         """Check if a tool is available on PATH."""
         stdout, _, code = self._run(["which", name])
         return code == 0 and stdout.strip() != ""
+
+    def phase_axfr(self) -> PhaseResult:
+        """Try a DNS zone transfer (AXFR) against each nameserver of the target.
+
+        A successful transfer is reported as a high-severity finding.
+        """
+        start = time.time()
+        output_file = str(self.output_dir / "axfr.txt")
+
+        if not self._tool_exists("dig"):
+            return PhaseResult(phase="axfr", success=False, error="dig not found on PATH", duration_seconds=time.time()-start)
+
+        stdout, stderr, code = self._run(["dig", "+short", "NS", self.target], timeout=30)
+        if code != 0:
+            return PhaseResult(phase="axfr", success=False, error=(stderr or stdout)[:200], duration_seconds=time.time()-start)
+        nameservers = [ns.strip().rstrip(".") for ns in stdout.splitlines() if ns.strip()]
+        if not nameservers:
+            return PhaseResult(phase="axfr", success=False, error="No nameservers found", duration_seconds=time.time()-start)
+
+        transferred: Dict[str, List[str]] = {}
+        for ns in nameservers:
+            out, _, rc = self._run(
+                ["dig", "AXFR", self.target, f"@{ns}", "+noall", "+answer", "+time=5", "+tries=1"],
+                timeout=60,
+            )
+            records = [l for l in out.splitlines() if l.strip() and not l.startswith(";")]
+            # A refused or failed transfer yields no answer section.
+            if rc == 0 and len(records) > 1:
+                transferred[ns] = records
+
+        if transferred:
+            Path(output_file).write_text(
+                "\n".join(f"; {ns}\n" + "\n".join(recs) for ns, recs in transferred.items()) + "\n"
+            )
+        return PhaseResult(
+            phase="axfr", success=True,
+            output_file=output_file if transferred else "",
+            data=transferred, count=len(transferred),
+            duration_seconds=time.time()-start,
+            severity="high" if transferred else "",
+        )
 
     def phase_subfinder(self) -> PhaseResult:
         """Discover subdomains using subfinder."""
@@ -208,6 +252,7 @@ class ReconEngine:
         )
 
         phase_runners = {
+            "axfr": self.phase_axfr,
             "subfinder": self.phase_subfinder,
             "httpx": self.phase_httpx,
             "nmap": self.phase_nmap,

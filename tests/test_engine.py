@@ -99,3 +99,66 @@ def test_output_dir_created():
         output = Path(tmpdir) / "new_dir"
         engine = ReconEngine(target="test.com", output_dir=str(output))
         assert engine.output_dir.exists()
+
+
+def _fake_run(outputs):
+    def run(cmd, timeout=300):
+        return outputs(cmd)
+    return run
+
+
+def test_axfr_missing_dig():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        engine = ReconEngine(target="test.com", output_dir=tmpdir)
+        engine._tool_exists = lambda name: False
+        result = engine.phase_axfr()
+        assert result.success is False
+        assert "dig not found" in result.error
+
+
+def test_axfr_reports_successful_transfer_as_high_severity():
+    zone = (
+        "test.com. 3600 IN SOA ns1.test.com. admin.test.com. 1 2 3 4 5\n"
+        "www.test.com. 3600 IN A 192.0.2.10\n"
+        "test.com. 3600 IN SOA ns1.test.com. admin.test.com. 1 2 3 4 5\n"
+    )
+
+    def outputs(cmd):
+        if "NS" in cmd:
+            return "ns1.test.com.\nns2.test.com.\n", "", 0
+        if cmd[3] == "@ns1.test.com":
+            return zone, "", 0
+        return "", "", 0  # ns2 refuses the transfer
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        engine = ReconEngine(target="test.com", output_dir=tmpdir)
+        engine._tool_exists = lambda name: True
+        engine._run = _fake_run(outputs)
+        result = engine.phase_axfr()
+        assert result.success is True
+        assert result.count == 1
+        assert result.severity == "high"
+        assert list(result.data) == ["ns1.test.com"]
+        assert "www.test.com." in Path(result.output_file).read_text()
+        assert result.to_dict()["severity"] == "high"
+
+
+def test_axfr_refused_everywhere_has_no_finding():
+    def outputs(cmd):
+        if "NS" in cmd:
+            return "ns1.test.com.\n", "", 0
+        return "", "", 0
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        engine = ReconEngine(target="test.com", output_dir=tmpdir)
+        engine._tool_exists = lambda name: True
+        engine._run = _fake_run(outputs)
+        result = engine.phase_axfr()
+        assert result.success is True
+        assert result.count == 0
+        assert result.severity == ""
+
+
+def test_axfr_is_default_first_phase():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        assert ReconEngine(target="test.com", output_dir=tmpdir).phases[0] == "axfr"

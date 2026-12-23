@@ -81,6 +81,7 @@ exorr-recon example.com --verbose --report results.json
 
 | Phase | Tool | What it does |
 |-------|------|-------------|
+| **axfr** | dig | Attempt DNS zone transfer against each nameserver (success = high severity) |
 | **subfinder** | ProjectDiscovery subfinder | Passive subdomain enumeration |
 | **httpx** | ProjectDiscovery httpx | Probe live HTTP/HTTPS hosts |
 | **nmap** | Nmap | Port scan top 100 ports with service detection |

@@ -18,8 +18,8 @@ def parse_args(argv: Optional[list] = None) -> argparse.Namespace:
         epilog="Walk with the void. EXORR Security",
     )
     p.add_argument("target", help="Target domain (e.g. example.com)")
-    p.add_argument("-p", "--phases", default="subfinder,httpx,nmap,nuclei",
-                   help="Comma-separated phases (default: subfinder,httpx,nmap,nuclei)")
+    p.add_argument("-p", "--phases", default="axfr,subfinder,httpx,nmap,nuclei",
+                   help="Comma-separated phases (default: axfr,subfinder,httpx,nmap,nuclei)")
     p.add_argument("-o", "--output-dir", default="./recon-output", help="Output directory")
     p.add_argument("--report", default=None, help="Save JSON report to file")
     p.add_argument("--verbose", action="store_true", help="Verbose output")
@@ -56,6 +56,7 @@ def main(argv: Optional[list] = None) -> int:
 
     summary = result.to_dict().get("summary", {})
     print(f"\n  Summary:")
+    print(f"    Zone transfers:  {summary.get('zone_transfers', 0)}")
     print(f"    Subdomains:      {summary.get('subdomains', 0)}")
     print(f"    Live hosts:      {summary.get('live_hosts', 0)}")
     print(f"    Open ports:      {summary.get('open_ports', 0)}")
